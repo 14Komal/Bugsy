@@ -96,8 +96,94 @@ See `.env.local.example`.
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY`  | Supabase anon key (client + server, RLS-scoped)   |
 | `SUPABASE_SERVICE_ROLE_KEY`      | Service role key (not currently used by app code, kept for admin/seed scripts) |
 | `PISTON_API_URL`                 | Base URL of your Piston instance                  |
-| `OLLAMA_API_URL`                 | Base URL of your Ollama server                    |
-| `OLLAMA_MODEL`                   | Model name to use for grading (e.g. `llama3`)     |
+| `LLM_PROVIDER`                   | `ollama` (default, local dev) or `openai-compatible` (production) |
+| `OLLAMA_API_URL` / `OLLAMA_MODEL`            | Used when `LLM_PROVIDER=ollama`                |
+| `LLM_API_URL` / `LLM_API_KEY` / `LLM_MODEL`  | Used when `LLM_PROVIDER=openai-compatible`     |
+
+> ⚠️ **`127.0.0.1` only means "this machine".** The defaults above (local
+> Supabase, local Piston, local Ollama) work for `npm run dev` but are
+> unreachable from a deployed host like Vercel — every one of them needs to
+> point at something with a real, internet-reachable URL in production. See
+> **Deploying** below.
+
+## Deploying (Vercel + hosted services)
+
+Local dev runs entirely against `127.0.0.1` services (Supabase, Piston,
+Ollama all via Docker/local processes). None of those are reachable from
+Vercel's servers, so a deploy needs three real hosted things first, or you'll
+get "Internal Server Error" on every page (the root layout calls Supabase to
+check the session on every request, so a dead `NEXT_PUBLIC_SUPABASE_URL`
+takes down the whole app, not just one feature).
+
+### 1. Supabase — hosted project
+
+1. Create a free project at [supabase.com](https://supabase.com/dashboard).
+2. Push this repo's schema to it:
+   ```bash
+   supabase link --project-ref <your-project-ref>
+   supabase db push        # applies supabase/migrations/
+   ```
+   Then run `supabase/seed.sql` once via the SQL Editor in the Supabase
+   dashboard (`db push` doesn't run the seed file — that's a local-only
+   convenience).
+3. **Auth → URL Configuration** in the dashboard: set **Site URL** to your
+   Vercel domain (e.g. `https://your-app.vercel.app`) and add
+   `https://your-app.vercel.app/**` to **Redirect URLs**. Skipping this
+   silently breaks the magic-link login — Supabase rejects a redirect
+   target that isn't allow-listed and drops the sign-in code, which sends
+   the user right back to `/login` with no error. (We hit this exact
+   failure mode locally too — see `supabase/config.toml`'s
+   `additional_redirect_urls` for the local equivalent.)
+4. Grab the **Project URL**, **anon public key**, and **service_role key**
+   from **Settings → API** for the Vercel env vars below.
+
+### 2. Piston — a small public VM
+
+Any small Linux VM works (DigitalOcean/Hetzner/Fly.io/etc., ~$5/mo — needs
+to be a genuine x86_64 or native-arm64 Linux host, not an emulated one; see
+the Apple Silicon note above for why). Once you have a VM with Docker:
+
+```bash
+docker run -d --name bugsy-piston --restart unless-stopped \
+  --privileged -p 2000:2000 \
+  -v bugsy-piston-packages:/piston/packages \
+  ghcr.io/engineer-man/piston
+
+curl -X POST http://localhost:2000/api/v2/packages \
+  -H "Content-Type: application/json" -d '{"language":"node","version":"20.11.1"}'
+curl -X POST http://localhost:2000/api/v2/packages \
+  -H "Content-Type: application/json" -d '{"language":"python","version":"3.12.0"}'
+```
+
+Open port 2000 in the VM's firewall/security group, then set
+`PISTON_API_URL=http://<vm-ip>:2000/api/v2`. Piston's API has no built-in
+auth — for anything beyond a hobby deploy, put it behind a reverse proxy
+that requires a shared secret header, or restrict the security group to
+Vercel's IP ranges.
+
+### 3. LLM grading — hosted, OpenAI-compatible API
+
+Set `LLM_PROVIDER=openai-compatible` and point it at any provider that
+speaks the OpenAI chat-completions API — [Groq](https://console.groq.com)
+is a solid free-tier default:
+
+```
+LLM_PROVIDER=openai-compatible
+LLM_API_URL=https://api.groq.com/openai/v1
+LLM_API_KEY=<your groq api key>
+LLM_MODEL=llama-3.1-8b-instant
+```
+
+(Together, Fireworks, and OpenAI itself all work the same way — just swap
+`LLM_API_URL`/`LLM_MODEL`.)
+
+### 4. Set the Vercel env vars
+
+In the Vercel project's **Settings → Environment Variables**, set all of:
+`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`,
+`SUPABASE_SERVICE_ROLE_KEY`, `PISTON_API_URL`, `LLM_PROVIDER`,
+`LLM_API_URL`, `LLM_API_KEY`, `LLM_MODEL` — then redeploy (env var changes
+don't apply to already-built deployments).
 
 ## How the error-diagnosis flow works
 

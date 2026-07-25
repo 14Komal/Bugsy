@@ -90,7 +90,7 @@ export async function POST(request: Request) {
       {
         error:
           err instanceof Error
-            ? `Grading failed (is Ollama running?): ${err.message}`
+            ? `Grading failed (is the LLM provider reachable?): ${err.message}`
             : "Grading failed",
       },
       { status: 502 },
